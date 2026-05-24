@@ -40,8 +40,16 @@ int mouse_dx = 0;
 int mouse_dy = 0;
 int mouse_wheel = 0;
 
+static struct pollfd pollFd[2];
+static int poll_count = 0;
+
 struct hid_buf keyboard_buf;
 struct hid_buf mouse_buf;
+
+void printhex(unsigned char *buf, size_t len);
+void ungrab_both(void);
+void grab_both(void);
+void send_empty_hid_reports_both(void);
 
 void signal_handler(int dummy) {
     (void)dummy;
@@ -76,6 +84,27 @@ static int8_t clamp_s8(int v) {
     return (int8_t)v;
 }
 
+static void setup_poll_fds(void) {
+    poll_count = 0;
+
+    if (keyboard_fd > -1) {
+        pollFd[poll_count].fd = keyboard_fd;
+        pollFd[poll_count].events = POLLIN;
+        pollFd[poll_count].revents = 0;
+        poll_count++;
+    }
+
+    if (grabbed && has_mouse) {
+        int mouse_poll_fd = mouse_evdev ? uinput_mouse_fd : mouse_fd;
+        if (mouse_poll_fd > -1) {
+            pollFd[poll_count].fd = mouse_poll_fd;
+            pollFd[poll_count].events = POLLIN;
+            pollFd[poll_count].revents = 0;
+            poll_count++;
+        }
+    }
+}
+
 void send_mouse_hid_report(void) {
 #ifndef NO_OUTPUT
     if (!has_mouse || !grabbed || hid_output < 0) {
@@ -90,8 +119,6 @@ void send_mouse_hid_report(void) {
     mouse_buf.data[3] = (unsigned char)clamp_s8(mouse_wheel);
 
     if (mouse_buf.data[0] || mouse_buf.data[1] || mouse_buf.data[2] || mouse_buf.data[3]) {
-        printf("M:");
-        printhex(mouse_buf.data, MOUSE_HID_REPORT_SIZE);
         write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
         usleep(1000);
     }
@@ -132,6 +159,62 @@ void handle_mouse_evdev(void) {
             }
         } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
             send_mouse_hid_report();
+        }
+    }
+
+    if (mouse_dx || mouse_dy || mouse_wheel) {
+        send_mouse_hid_report();
+    }
+}
+
+static void process_keyboard_report(unsigned char *data) {
+    memcpy(keyboard_buf.data, data, KEYBOARD_HID_REPORT_SIZE);
+
+#ifndef NO_OUTPUT
+    if (grabbed) {
+        write(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
+        usleep(1000);
+    }
+#endif
+
+    if (keyboard_buf.data[0] == 0x09) {
+        if (grabbed) {
+            ungrab_both();
+            send_empty_hid_reports_both();
+        } else {
+            grab_both();
+        }
+        setup_poll_fds();
+    }
+    if (keyboard_buf.data[0] == 0x0b) {
+        running = 0;
+    }
+}
+
+void handle_keyboard_hidraw(void) {
+    unsigned char buf[64];
+
+    while (1) {
+        int c = read(keyboard_fd, buf, sizeof(buf));
+        if (c < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            perror("keyboard read");
+            break;
+        }
+        if (c == 0) {
+            break;
+        }
+
+        unsigned char *data = buf;
+        if (c == KEYBOARD_HID_REPORT_SIZE + 1) {
+            data = buf + 1;
+            c = KEYBOARD_HID_REPORT_SIZE;
+        }
+
+        if (c == KEYBOARD_HID_REPORT_SIZE) {
+            process_keyboard_report(data);
         }
     }
 }
@@ -215,6 +298,7 @@ void ungrab_both() {
     }
 
     grabbed = 0;
+    setup_poll_fds();
     trigger_hook();
 }
 
@@ -233,6 +317,7 @@ void grab_both() {
         grabbed = 1;
     }
 
+    setup_poll_fds();
     trigger_hook();
 }
 
@@ -310,23 +395,7 @@ int main() {
     running = 1;
     signal(SIGINT, signal_handler);
 
-    struct pollfd pollFd[2];
-    int poll_count = 0;
-
-    if (keyboard_fd > -1) {
-        pollFd[poll_count].fd = keyboard_fd;
-        pollFd[poll_count].events = POLLIN;
-        poll_count++;
-    }
-
-    if (has_mouse) {
-        int mouse_poll_fd = mouse_evdev ? uinput_mouse_fd : mouse_fd;
-        if (mouse_poll_fd > -1) {
-            pollFd[poll_count].fd = mouse_poll_fd;
-            pollFd[poll_count].events = POLLIN;
-            poll_count++;
-        }
-    }
+    setup_poll_fds();
 
     while (running) {
         if (poll_count == 0) {
@@ -334,54 +403,46 @@ int main() {
             continue;
         }
 
-        poll(pollFd, poll_count, -1);
-
-        if (keyboard_fd > -1) {
-            int c = read(keyboard_fd, keyboard_buf.data, KEYBOARD_HID_REPORT_SIZE);
-
-            if (c == KEYBOARD_HID_REPORT_SIZE) {
-                printf("K:");
-                printhex(keyboard_buf.data, KEYBOARD_HID_REPORT_SIZE);
-
-#ifndef NO_OUTPUT
-                if (grabbed) {
-                    write(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
-                    usleep(1000);
-                }
-#endif
-
-                if (keyboard_buf.data[0] == 0x09) {
-                    if (grabbed) {
-                        ungrab_both();
-                        send_empty_hid_reports_both();
-                    } else {
-                        grab_both();
-                    }
-                }
-                if (keyboard_buf.data[0] == 0x0b) {
-                    running = 0;
-                    break;
-                }
+        int poll_ret = poll(pollFd, poll_count, -1);
+        if (poll_ret < 0) {
+            if (errno == EINTR) {
+                continue;
             }
+            perror("poll");
+            break;
+        }
+        if (poll_ret == 0) {
+            continue;
         }
 
-        if (has_mouse) {
-            if (mouse_evdev) {
-                handle_mouse_evdev();
-            } else if (mouse_fd > -1) {
-                int c = read(mouse_fd, mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+        for (int i = 0; i < poll_count; i++) {
+            if (!(pollFd[i].revents & POLLIN)) {
+                continue;
+            }
 
-                if (c == MOUSE_HID_REPORT_SIZE) {
-                    printf("M:");
-                    printhex(mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+            if (keyboard_fd > -1 && pollFd[i].fd == keyboard_fd) {
+                handle_keyboard_hidraw();
+                if (!running) {
+                    break;
+                }
+                continue;
+            }
 
+            if (grabbed && has_mouse) {
+                int mouse_poll_fd = mouse_evdev ? uinput_mouse_fd : mouse_fd;
+                if (mouse_poll_fd > -1 && pollFd[i].fd == mouse_poll_fd) {
+                    if (mouse_evdev) {
+                        handle_mouse_evdev();
+                    } else {
+                        int c = read(mouse_fd, mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+                        if (c == MOUSE_HID_REPORT_SIZE) {
 #ifndef NO_OUTPUT
-                    if (grabbed) {
-                        mouse_buf.report_id = 2;
-                        write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
-                        usleep(1000);
-                    }
+                            mouse_buf.report_id = 2;
+                            write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
+                            usleep(1000);
 #endif
+                        }
+                    }
                 }
             }
         }
