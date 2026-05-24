@@ -9,13 +9,13 @@
 #include <errno.h>
 #include <stdio.h>
 #include <fcntl.h>
-#include <stdio.h>
 #include <poll.h>
 #include <unistd.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <stdbool.h>
 
 #define EVIOC_GRAB 1
 #define EVIOC_UNGRAB 0
@@ -25,14 +25,26 @@ volatile int running = 0;
 volatile int grabbed = 0;
 
 int ret;
-int keyboard_fd;
-int mouse_fd;
-int uinput_keyboard_fd;
-int uinput_mouse_fd;
+int keyboard_fd = -1;
+int mouse_fd = -1;
+int uinput_keyboard_fd = -1;
+int uinput_mouse_fd = -1;
+int has_mouse = 0;
+#ifdef MOUSE_USE_EVDEV
+int mouse_evdev = 1;
+#else
+int mouse_evdev = 0;
+#endif
+int mouse_buttons = 0;
+int mouse_dx = 0;
+int mouse_dy = 0;
+int mouse_wheel = 0;
+
 struct hid_buf keyboard_buf;
 struct hid_buf mouse_buf;
 
 void signal_handler(int dummy) {
+    (void)dummy;
     running = 0;
 }
 
@@ -48,12 +60,80 @@ bool modprobe_libcomposite() {
         exit(0);
     }
     waitpid(pid, NULL, 0);
+    return true;
 }
 
 bool trigger_hook() {
     char buf[4096];
     snprintf(buf, sizeof(buf), "%s %u", HOOK_PATH, grabbed ? 1u : 0u);
     system(buf);
+    return true;
+}
+
+static int8_t clamp_s8(int v) {
+    if (v > 127) return 127;
+    if (v < -127) return -127;
+    return (int8_t)v;
+}
+
+void send_mouse_hid_report(void) {
+#ifndef NO_OUTPUT
+    if (!has_mouse || !grabbed || hid_output < 0) {
+        mouse_dx = mouse_dy = mouse_wheel = 0;
+        return;
+    }
+
+    mouse_buf.report_id = 2;
+    mouse_buf.data[0] = (unsigned char)(mouse_buttons & 0x07);
+    mouse_buf.data[1] = (unsigned char)clamp_s8(mouse_dx);
+    mouse_buf.data[2] = (unsigned char)clamp_s8(mouse_dy);
+    mouse_buf.data[3] = (unsigned char)clamp_s8(mouse_wheel);
+
+    if (mouse_buf.data[0] || mouse_buf.data[1] || mouse_buf.data[2] || mouse_buf.data[3]) {
+        printf("M:");
+        printhex(mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+        write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
+        usleep(1000);
+    }
+#endif
+    mouse_dx = mouse_dy = mouse_wheel = 0;
+}
+
+void handle_mouse_evdev(void) {
+    struct input_event ev;
+    int mouse_poll_fd = uinput_mouse_fd > -1 ? uinput_mouse_fd : -1;
+
+    if (mouse_poll_fd < 0) {
+        return;
+    }
+
+    while (read(mouse_poll_fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+        if (ev.type == EV_KEY) {
+            switch (ev.code) {
+            case BTN_LEFT:
+                if (ev.value) mouse_buttons |= 1; else mouse_buttons &= ~1;
+                break;
+            case BTN_RIGHT:
+                if (ev.value) mouse_buttons |= 2; else mouse_buttons &= ~2;
+                break;
+            case BTN_MIDDLE:
+                if (ev.value) mouse_buttons |= 4; else mouse_buttons &= ~4;
+                break;
+            default:
+                break;
+            }
+        } else if (ev.type == EV_REL) {
+            switch (ev.code) {
+            case REL_X: mouse_dx += ev.value; break;
+            case REL_Y: mouse_dy += ev.value; break;
+            case REL_WHEEL: mouse_wheel += ev.value; break;
+            case REL_HWHEEL: mouse_wheel += ev.value; break;
+            default: break;
+            }
+        } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+            send_mouse_hid_report();
+        }
+    }
 }
 
 int find_hidraw_device(char *device_type, int16_t vid, int16_t pid) {
@@ -61,8 +141,9 @@ int find_hidraw_device(char *device_type, int16_t vid, int16_t pid) {
     int ret;
     struct hidraw_devinfo hidinfo;
     char path[20];
+    char phys[256];
 
-    for(int x = 0; x < 16; x++){
+    for (int x = 0; x < 16; x++) {
         sprintf(path, "/dev/hidraw%d", x);
 
         if ((fd = open(path, O_RDWR | O_NONBLOCK)) == -1) {
@@ -70,13 +151,25 @@ int find_hidraw_device(char *device_type, int16_t vid, int16_t pid) {
         }
 
         ret = ioctl(fd, HIDIOCGRAWINFO, &hidinfo);
-
-        if(hidinfo.vendor == vid && hidinfo.product == pid) {
-            printf("Found %s at: %s\n", device_type, path);
-            return fd;
+        if (ret < 0 || hidinfo.vendor != vid || hidinfo.product != pid) {
+            close(fd);
+            continue;
         }
 
-        close(fd);
+        phys[0] = '\0';
+        ioctl(fd, HIDIOCGRAWPHYS(sizeof(phys)), phys);
+
+        if (strcmp(device_type, "mouse") == 0 && strstr(phys, "/input1") != NULL) {
+            close(fd);
+            continue;
+        }
+        if (strcmp(device_type, "keyboard") == 0 && strstr(phys, "/input1") != NULL) {
+            close(fd);
+            continue;
+        }
+
+        printf("Found %s at: %s (%s)\n", device_type, path, phys);
+        return fd;
     }
 
     return -1;
@@ -84,7 +177,11 @@ int find_hidraw_device(char *device_type, int16_t vid, int16_t pid) {
 
 int grab(char *dev) {
     printf("Grabbing: %s\n", dev);
-    int fd = open(dev, O_RDONLY);
+    int fd = open(dev, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        perror("grab open");
+        return -1;
+    }
     ioctl(fd, EVIOCGRAB, EVIOC_UNGRAB);
     usleep(500000);
     ioctl(fd, EVIOCGRAB, EVIOC_GRAB);
@@ -92,13 +189,13 @@ int grab(char *dev) {
 }
 
 void ungrab(int fd) {
+    if (fd < 0) return;
     ioctl(fd, EVIOCGRAB, EVIOC_UNGRAB);
     close(fd);
 }
 
 void printhex(unsigned char *buf, size_t len) {
-    for(int x = 0; x < len; x++)
-    {
+    for (size_t x = 0; x < len; x++) {
         printf("%x ", buf[x]);
     }
     printf("\n");
@@ -107,27 +204,28 @@ void printhex(unsigned char *buf, size_t len) {
 void ungrab_both() {
     printf("Releasing Keyboard and/or Mouse\n");
 
-    if(uinput_keyboard_fd > -1) {
+    if (uinput_keyboard_fd > -1) {
         ungrab(uinput_keyboard_fd);
+        uinput_keyboard_fd = -1;
     }
 
-    if(uinput_mouse_fd > -1) {
+    if (uinput_mouse_fd > -1) {
         ungrab(uinput_mouse_fd);
+        uinput_mouse_fd = -1;
     }
 
     grabbed = 0;
-
     trigger_hook();
 }
 
 void grab_both() {
     printf("Grabbing Keyboard and/or Mouse\n");
 
-    if(keyboard_fd > -1) {
+    if (keyboard_fd > -1) {
         uinput_keyboard_fd = grab(KEYBOARD_DEV);
     }
 
-    if(mouse_fd > -1) {
+    if (has_mouse) {
         uinput_mouse_fd = grab(MOUSE_DEV);
     }
 
@@ -139,16 +237,17 @@ void grab_both() {
 }
 
 void send_empty_hid_reports_both() {
-    if(keyboard_fd > -1) {
+    if (keyboard_fd > -1) {
 #ifndef NO_OUTPUT
         memset(keyboard_buf.data, 0, KEYBOARD_HID_REPORT_SIZE);
         write(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
 #endif
     }
 
-    if(mouse_fd > -1) {
+    if (has_mouse) {
 #ifndef NO_OUTPUT
         memset(mouse_buf.data, 0, MOUSE_HID_REPORT_SIZE);
+        mouse_buf.report_id = 2;
         write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
 #endif
     }
@@ -161,36 +260,47 @@ int main() {
     mouse_buf.report_id = 2;
 
     keyboard_fd = find_hidraw_device("keyboard", KEYBOARD_VID, KEYBOARD_PID);
-    if(keyboard_fd == -1) {
+    if (keyboard_fd == -1) {
         printf("Failed to open keyboard device\n");
     }
-    
-    mouse_fd = find_hidraw_device("mouse", MOUSE_VID, MOUSE_PID);
-    if(mouse_fd == -1) {
-        printf("Failed to open mouse device\n");
+
+#ifdef MOUSE_USE_EVDEV
+    if (access(MOUSE_DEV, R_OK) == 0) {
+        has_mouse = 1;
+        mouse_evdev = 1;
+        printf("Mouse: evdev translation via %s\n", MOUSE_DEV);
+    }
+#endif
+    if (!has_mouse) {
+        mouse_fd = find_hidraw_device("mouse", MOUSE_VID, MOUSE_PID);
+        if (mouse_fd == -1) {
+            printf("Failed to open mouse device\n");
+        } else {
+            has_mouse = 1;
+            mouse_evdev = 0;
+        }
     }
 
-    if(mouse_fd == -1 && keyboard_fd == -1) {
+    if (!has_mouse && keyboard_fd == -1) {
         printf("No devices to forward, bailing out!\n");
         return 1;
     }
 
 #ifndef NO_OUTPUT
     ret = initUSB();
-    if(ret != USBG_SUCCESS && ret != USBG_ERROR_EXIST) {
+    if (ret != USBG_SUCCESS && ret != USBG_ERROR_EXIST) {
         return 1;
     }
 #endif
 
     grab_both();
 
-
 #ifndef NO_OUTPUT
     do {
         hid_output = open("/dev/hidg0", O_WRONLY | O_NDELAY);
     } while (hid_output == -1 && errno == EINTR);
 
-    if (hid_output == -1){
+    if (hid_output == -1) {
         printf("Error opening /dev/hidg0 for writing.\n");
         return 1;
     }
@@ -201,56 +311,78 @@ int main() {
     signal(SIGINT, signal_handler);
 
     struct pollfd pollFd[2];
-    pollFd[0].fd = keyboard_fd;
-    pollFd[0].events = POLLIN;
-    pollFd[1].fd = mouse_fd;
-    pollFd[1].events = POLLIN;
+    int poll_count = 0;
 
-    while (running){
-        poll(pollFd, 2, -1);
-        if(keyboard_fd > -1) {
+    if (keyboard_fd > -1) {
+        pollFd[poll_count].fd = keyboard_fd;
+        pollFd[poll_count].events = POLLIN;
+        poll_count++;
+    }
+
+    if (has_mouse) {
+        int mouse_poll_fd = mouse_evdev ? uinput_mouse_fd : mouse_fd;
+        if (mouse_poll_fd > -1) {
+            pollFd[poll_count].fd = mouse_poll_fd;
+            pollFd[poll_count].events = POLLIN;
+            poll_count++;
+        }
+    }
+
+    while (running) {
+        if (poll_count == 0) {
+            usleep(10000);
+            continue;
+        }
+
+        poll(pollFd, poll_count, -1);
+
+        if (keyboard_fd > -1) {
             int c = read(keyboard_fd, keyboard_buf.data, KEYBOARD_HID_REPORT_SIZE);
 
-            if(c == KEYBOARD_HID_REPORT_SIZE){
+            if (c == KEYBOARD_HID_REPORT_SIZE) {
                 printf("K:");
                 printhex(keyboard_buf.data, KEYBOARD_HID_REPORT_SIZE);
 
 #ifndef NO_OUTPUT
-                if(grabbed) {
+                if (grabbed) {
                     write(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
                     usleep(1000);
                 }
 #endif
 
-                // Trap Ctrl + Raspberry and toggle capture on/off
-                if(keyboard_buf.data[0] == 0x09){
-                    if(grabbed) {
+                if (keyboard_buf.data[0] == 0x09) {
+                    if (grabbed) {
                         ungrab_both();
                         send_empty_hid_reports_both();
                     } else {
                         grab_both();
                     }
                 }
-                // Trap Ctrl + Shift + Raspberry and exit
-                if(keyboard_buf.data[0] == 0x0b){
+                if (keyboard_buf.data[0] == 0x0b) {
                     running = 0;
                     break;
                 }
             }
         }
-        if(mouse_fd > -1) {
-            int c = read(mouse_fd, mouse_buf.data, MOUSE_HID_REPORT_SIZE);
 
-            if(c == MOUSE_HID_REPORT_SIZE){
-                printf("M:");
-                printhex(mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+        if (has_mouse) {
+            if (mouse_evdev) {
+                handle_mouse_evdev();
+            } else if (mouse_fd > -1) {
+                int c = read(mouse_fd, mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+
+                if (c == MOUSE_HID_REPORT_SIZE) {
+                    printf("M:");
+                    printhex(mouse_buf.data, MOUSE_HID_REPORT_SIZE);
 
 #ifndef NO_OUTPUT
-                if(grabbed) {
-                    write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
-                    usleep(1000);
-                }
+                    if (grabbed) {
+                        mouse_buf.report_id = 2;
+                        write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
+                        usleep(1000);
+                    }
 #endif
+                }
             }
         }
     }

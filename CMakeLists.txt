@@ -102,6 +102,12 @@ target_compile_definitions(pi400kb PRIVATE
     KEYBOARD_DEV="${KEYBOARD_DEV}"
 )
 
+option(MOUSE_USE_EVDEV "Translate mouse via evdev" ON)
+
+if(MOUSE_USE_EVDEV)
+    target_compile_definitions(pi400kb PRIVATE MOUSE_USE_EVDEV)
+endif()
+
 if(NO_OUTPUT)
     target_compile_definitions(pi400kb PRIVATE NO_OUTPUT)
 endif()
