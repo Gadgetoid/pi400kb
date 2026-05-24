@@ -1,0 +1,3 @@
+# If pi400kb starts before the keyboard hidraw node exists, restart when it appears.
+# --no-block avoids blocking udev (and install scripts) on systemctl.
+ACTION=="add", SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0011", ATTRS{bInterfaceNumber}=="00", RUN+="/bin/systemctl --no-block try-restart pi400kb.service"
