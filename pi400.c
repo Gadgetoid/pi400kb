@@ -54,6 +54,21 @@ void ungrab_both(void);
 void grab_both(void);
 void send_empty_hid_reports_both(void);
 
+static void hid_write_best_effort(int fd, const void *buf, size_t len) {
+    if (fd < 0 || buf == NULL || len == 0) {
+        return;
+    }
+    ssize_t r = write(fd, buf, len);
+    if (r < 0) {
+        /* Non-blocking gadget node can report EAGAIN when host isn't ready. */
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return;
+        }
+        /* Other errors are not recoverable here; keep running. */
+        return;
+    }
+}
+
 void signal_handler(int dummy) {
     (void)dummy;
     running = 0;
@@ -122,8 +137,7 @@ void send_mouse_hid_report(void) {
     mouse_buf.data[3] = (unsigned char)clamp_s8(mouse_wheel);
 
     if (mouse_buf.data[0] || mouse_buf.data[1] || mouse_buf.data[2] || mouse_buf.data[3]) {
-        write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
-        usleep(1000);
+        hid_write_best_effort(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
     }
 #endif
     mouse_dx = mouse_dy = mouse_wheel = 0;
@@ -153,33 +167,23 @@ void handle_mouse_evdev(void) {
                 break;
             }
         } else if (ev.type == EV_REL) {
-            int moved = 0;
             switch (ev.code) {
             case REL_X:
                 mouse_dx += ev.value;
-                moved = 1;
                 break;
             case REL_Y:
                 mouse_dy += ev.value;
-                moved = 1;
                 break;
             case REL_WHEEL:
             case REL_HWHEEL:
                 mouse_wheel += ev.value;
-                moved = 1;
                 break;
             case REL_WHEEL_HI_RES:
             case REL_HWHEEL_HI_RES:
                 mouse_wheel += ev.value / 120;
-                if (ev.value != 0) {
-                    moved = 1;
-                }
                 break;
             default:
                 break;
-            }
-            if (moved) {
-                send_mouse_hid_report();
             }
         } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
             send_mouse_hid_report();
@@ -196,8 +200,7 @@ static void process_keyboard_report(unsigned char *data) {
 
 #ifndef NO_OUTPUT
     if (grabbed && hid_output >= 0) {
-        write(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
-        usleep(1000);
+        hid_write_best_effort(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
     }
 #endif
 
@@ -581,8 +584,7 @@ int main() {
 #ifndef NO_OUTPUT
                             if (hid_output >= 0) {
                                 mouse_buf.report_id = 2;
-                                write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
-                                usleep(1000);
+                                hid_write_best_effort(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
                             }
 #endif
                         }
