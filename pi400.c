@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <dirent.h>
 #include <limits.h>
+#include <linux/uinput.h>
 
 #define EVIOC_GRAB 1
 #define EVIOC_UNGRAB 0
@@ -42,6 +43,11 @@ int mouse_buttons = 0;
 int mouse_dx = 0;
 int mouse_dy = 0;
 int mouse_wheel = 0;
+static int mouse_dirty = 0;
+static int mouse_buttons_sent = -1;
+static int hid_idle_pending = 0;
+/* 1 = grab after keys-up, -1 = ungrab after keys-up */
+static int pending_switch = 0;
 
 static struct pollfd pollFd[2];
 static int poll_count = 0;
@@ -53,20 +59,31 @@ void printhex(unsigned char *buf, size_t len);
 void ungrab_both(void);
 void grab_both(void);
 void send_empty_hid_reports_both(void);
+static void drain_fd(int fd);
+static void mouse_reset_pending_state(void);
+static void try_send_idle_hid_reports(void);
+static void reset_hid_forwarding_state(void);
+#ifndef NO_OUTPUT
+static int try_open_hidg0(void);
+#endif
+static void inject_local_releases(void);
 
-static void hid_write_best_effort(int fd, const void *buf, size_t len) {
+/* Returns 0 on success, 1 if host not ready (EAGAIN), -1 on other errors. */
+static int hid_write_best_effort(int fd, const void *buf, size_t len) {
     if (fd < 0 || buf == NULL || len == 0) {
-        return;
+        return -1;
     }
     ssize_t r = write(fd, buf, len);
     if (r < 0) {
-        /* Non-blocking gadget node can report EAGAIN when host isn't ready. */
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            return;
+            return 1;
         }
-        /* Other errors are not recoverable here; keep running. */
-        return;
+        return -1;
     }
+    if ((size_t)r != len) {
+        return 1;
+    }
+    return 0;
 }
 
 void signal_handler(int dummy) {
@@ -123,24 +140,144 @@ static void setup_poll_fds(void) {
     }
 }
 
-void send_mouse_hid_report(void) {
+static void drain_fd(int fd) {
+    unsigned char buf[sizeof(struct input_event) * 64];
+    int loops = 0;
+
+    if (fd < 0) {
+        return;
+    }
+
+    while (loops++ < 256) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+    }
+}
+
+static void mouse_reset_pending_state(void) {
+    mouse_buttons = 0;
+    mouse_dx = mouse_dy = mouse_wheel = 0;
+    mouse_dirty = 0;
+    mouse_buttons_sent = -1;
+}
+
+static int write_hid_report_retry(const void *buf, size_t len) {
 #ifndef NO_OUTPUT
-    if (!has_mouse || !grabbed || hid_output < 0) {
-        mouse_dx = mouse_dy = mouse_wheel = 0;
+    int i;
+
+    if (hid_output < 0 || buf == NULL || len == 0) {
+        return -1;
+    }
+
+    for (i = 0; i < 8; i++) {
+        int r = hid_write_best_effort(hid_output, buf, len);
+        if (r == 0) {
+            return 0;
+        }
+        if (r < 0) {
+            return -1;
+        }
+        usleep(2000);
+    }
+    return 1;
+#else
+    (void)buf;
+    (void)len;
+    return 0;
+#endif
+}
+
+static void try_send_idle_hid_reports(void) {
+    int ok = 1;
+
+    if (!hid_idle_pending) {
+        return;
+    }
+
+    mouse_reset_pending_state();
+    memset(keyboard_buf.data, 0, KEYBOARD_HID_REPORT_SIZE);
+    keyboard_buf.report_id = 1;
+    memset(mouse_buf.data, 0, MOUSE_HID_REPORT_SIZE);
+    mouse_buf.report_id = 2;
+
+#ifndef NO_OUTPUT
+    if (hid_output < 0) {
+        return;
+    }
+
+    if (keyboard_fd > -1) {
+        if (write_hid_report_retry((unsigned char *)&keyboard_buf,
+                                   KEYBOARD_HID_REPORT_SIZE + 1) != 0) {
+            ok = 0;
+        }
+    }
+
+    if (has_mouse) {
+        if (write_hid_report_retry((unsigned char *)&mouse_buf,
+                                   MOUSE_HID_REPORT_SIZE + 1) != 0) {
+            ok = 0;
+        } else {
+            write_hid_report_retry((unsigned char *)&mouse_buf,
+                                   MOUSE_HID_REPORT_SIZE + 1);
+        }
+    }
+#endif
+
+    mouse_reset_pending_state();
+    if (ok) {
+        hid_idle_pending = 0;
+    }
+}
+
+static void reset_hid_forwarding_state(void) {
+    drain_fd(uinput_keyboard_fd);
+    drain_fd(uinput_mouse_fd);
+    if (has_mouse && !mouse_evdev) {
+        drain_fd(mouse_fd);
+    }
+
+    mouse_reset_pending_state();
+    hid_idle_pending = 1;
+    try_send_idle_hid_reports();
+}
+
+void send_mouse_hid_report(void) {
+    int buttons = mouse_buttons & 0x07;
+
+    if (!has_mouse || !grabbed) {
+        mouse_reset_pending_state();
+        return;
+    }
+    if (hid_idle_pending) {
+        return;
+    }
+
+    if (!mouse_dirty && buttons == mouse_buttons_sent && !mouse_dx && !mouse_dy &&
+        !mouse_wheel) {
+        return;
+    }
+
+#ifndef NO_OUTPUT
+    if (hid_output < 0) {
         return;
     }
 
     mouse_buf.report_id = 2;
-    mouse_buf.data[0] = (unsigned char)(mouse_buttons & 0x07);
+    mouse_buf.data[0] = (unsigned char)buttons;
     mouse_buf.data[1] = (unsigned char)clamp_s8(mouse_dx);
     mouse_buf.data[2] = (unsigned char)clamp_s8(mouse_dy);
     mouse_buf.data[3] = (unsigned char)clamp_s8(mouse_wheel);
 
-    if (mouse_buf.data[0] || mouse_buf.data[1] || mouse_buf.data[2] || mouse_buf.data[3]) {
-        hid_write_best_effort(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
+    if (hid_write_best_effort(hid_output, (unsigned char *)&mouse_buf,
+                              MOUSE_HID_REPORT_SIZE + 1) != 0) {
+        return;
     }
 #endif
     mouse_dx = mouse_dy = mouse_wheel = 0;
+    mouse_dirty = 0;
+    mouse_buttons_sent = buttons;
 }
 
 void handle_mouse_evdev(void) {
@@ -153,70 +290,138 @@ void handle_mouse_evdev(void) {
 
     while (read(mouse_poll_fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
         if (ev.type == EV_KEY) {
+            int changed = 0;
             switch (ev.code) {
             case BTN_LEFT:
-                if (ev.value) mouse_buttons |= 1; else mouse_buttons &= ~1;
+                if (ev.value) {
+                    mouse_buttons |= 1;
+                } else {
+                    mouse_buttons &= ~1;
+                }
+                changed = 1;
                 break;
             case BTN_RIGHT:
-                if (ev.value) mouse_buttons |= 2; else mouse_buttons &= ~2;
+                if (ev.value) {
+                    mouse_buttons |= 2;
+                } else {
+                    mouse_buttons &= ~2;
+                }
+                changed = 1;
                 break;
             case BTN_MIDDLE:
-                if (ev.value) mouse_buttons |= 4; else mouse_buttons &= ~4;
+                if (ev.value) {
+                    mouse_buttons |= 4;
+                } else {
+                    mouse_buttons &= ~4;
+                }
+                changed = 1;
                 break;
             default:
                 break;
+            }
+            if (changed) {
+                mouse_dirty = 1;
             }
         } else if (ev.type == EV_REL) {
             switch (ev.code) {
             case REL_X:
                 mouse_dx += ev.value;
+                mouse_dirty = 1;
                 break;
             case REL_Y:
                 mouse_dy += ev.value;
+                mouse_dirty = 1;
                 break;
             case REL_WHEEL:
             case REL_HWHEEL:
                 mouse_wheel += ev.value;
+                mouse_dirty = 1;
                 break;
             case REL_WHEEL_HI_RES:
             case REL_HWHEEL_HI_RES:
                 mouse_wheel += ev.value / 120;
+                if (ev.value != 0) {
+                    mouse_dirty = 1;
+                }
                 break;
             default:
                 break;
             }
+        } else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) {
+            mouse_reset_pending_state();
+            hid_idle_pending = 1;
         } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
             send_mouse_hid_report();
         }
     }
 
-    if (mouse_dx || mouse_dy || mouse_wheel) {
+    if (mouse_dirty) {
         send_mouse_hid_report();
     }
 }
 
+
+static bool keyboard_keys_empty(const unsigned char *data) {
+    int i;
+    for (i = 2; i < KEYBOARD_HID_REPORT_SIZE; i++) {
+        if (data[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool keyboard_report_idle(const unsigned char *data) {
+    return data[0] == 0 && keyboard_keys_empty(data);
+}
+
+static bool is_toggle_combo(const unsigned char *data) {
+    return data[0] == 0x09 && keyboard_keys_empty(data);
+}
+
+static bool is_exit_combo(const unsigned char *data) {
+    return data[0] == 0x0b && keyboard_keys_empty(data);
+}
+
 static void process_keyboard_report(unsigned char *data) {
     memcpy(keyboard_buf.data, data, KEYBOARD_HID_REPORT_SIZE);
+
+    if (is_exit_combo(data)) {
+        running = 0;
+        return;
+    }
+
+    /* Wait for a full keys-up before grab/ungrab so local Super/Ctrl cannot stick,
+     * and never forward the toggle combo to the host (Ctrl+Cmd on a Mac). */
+    if (is_toggle_combo(data) && pending_switch == 0) {
+        pending_switch = grabbed ? -1 : 1;
+        hid_idle_pending = 1;
+        try_send_idle_hid_reports();
+        return;
+    }
+
+    if (pending_switch != 0 && keyboard_report_idle(data)) {
+        int action = pending_switch;
+        pending_switch = 0;
+        if (action > 0) {
+            grab_both();
+        } else {
+            ungrab_both();
+        }
+        return;
+    }
+
+    if (pending_switch != 0) {
+        return;
+    }
 
 #ifndef NO_OUTPUT
     if (grabbed && hid_output >= 0) {
         hid_write_best_effort(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
     }
 #endif
-
-    if (keyboard_buf.data[0] == 0x09) {
-        if (grabbed) {
-            ungrab_both();
-            send_empty_hid_reports_both();
-        } else {
-            grab_both();
-        }
-        setup_poll_fds();
-    }
-    if (keyboard_buf.data[0] == 0x0b) {
-        running = 0;
-    }
 }
+
 
 void handle_keyboard_hidraw(void) {
     unsigned char buf[64];
@@ -382,8 +587,9 @@ int grab(char *dev) {
         return -1;
     }
     ioctl(fd, EVIOCGRAB, EVIOC_UNGRAB);
-    usleep(500000);
+    drain_fd(fd);
     ioctl(fd, EVIOCGRAB, EVIOC_GRAB);
+    drain_fd(fd);
     return fd;
 }
 
@@ -400,8 +606,64 @@ void printhex(unsigned char *buf, size_t len) {
     printf("\n");
 }
 
+static void uinput_emit(int fd, int type, int code, int value) {
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = (unsigned short)type;
+    ev.code = (unsigned short)code;
+    ev.value = value;
+    write(fd, &ev, sizeof(ev));
+}
+
+static void inject_local_releases(void) {
+    static const int codes[] = {
+        KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT,
+        KEY_LEFTALT, KEY_RIGHTALT, KEY_LEFTMETA, KEY_RIGHTMETA,
+        BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA,
+        BTN_FORWARD, BTN_BACK
+    };
+    struct uinput_setup setup;
+    size_t i;
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0) {
+        fd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
+    }
+    if (fd < 0) {
+        return;
+    }
+
+    ioctl(fd, UI_SET_EVBIT, EV_KEY);
+    ioctl(fd, UI_SET_EVBIT, EV_SYN);
+    for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+        ioctl(fd, UI_SET_KEYBIT, codes[i]);
+    }
+
+    memset(&setup, 0, sizeof(setup));
+    snprintf(setup.name, UINPUT_MAX_NAME_SIZE, "pi400kb-reset");
+    setup.id.bustype = BUS_USB;
+    setup.id.vendor = 0x1209;
+    setup.id.product = 0x4000;
+    if (ioctl(fd, UI_DEV_SETUP, &setup) < 0 || ioctl(fd, UI_DEV_CREATE) < 0) {
+        close(fd);
+        return;
+    }
+    usleep(20000);
+
+    for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+        uinput_emit(fd, EV_KEY, codes[i], 0);
+    }
+    uinput_emit(fd, EV_SYN, SYN_REPORT, 0);
+    usleep(20000);
+
+    ioctl(fd, UI_DEV_DESTROY);
+    close(fd);
+}
+
 void ungrab_both() {
     printf("Releasing Keyboard and/or Mouse\n");
+
+    hid_idle_pending = 1;
+    try_send_idle_hid_reports();
 
     if (uinput_keyboard_fd > -1) {
         ungrab(uinput_keyboard_fd);
@@ -414,12 +676,20 @@ void ungrab_both() {
     }
 
     grabbed = 0;
+    mouse_reset_pending_state();
+    inject_local_releases();
     setup_poll_fds();
     trigger_hook();
+
+    hid_idle_pending = 1;
+    try_send_idle_hid_reports();
 }
 
 void grab_both() {
     printf("Grabbing Keyboard and/or Mouse\n");
+
+    hid_idle_pending = 1;
+    try_send_idle_hid_reports();
 
     if (keyboard_fd > -1) {
         uinput_keyboard_fd = grab(KEYBOARD_DEV);
@@ -433,29 +703,14 @@ void grab_both() {
         grabbed = 1;
     }
 
+    reset_hid_forwarding_state();
     setup_poll_fds();
     trigger_hook();
 }
 
 void send_empty_hid_reports_both() {
-    if (hid_output < 0) {
-        return;
-    }
-
-    if (keyboard_fd > -1) {
-#ifndef NO_OUTPUT
-        memset(keyboard_buf.data, 0, KEYBOARD_HID_REPORT_SIZE);
-        write(hid_output, (unsigned char *)&keyboard_buf, KEYBOARD_HID_REPORT_SIZE + 1);
-#endif
-    }
-
-    if (has_mouse) {
-#ifndef NO_OUTPUT
-        memset(mouse_buf.data, 0, MOUSE_HID_REPORT_SIZE);
-        mouse_buf.report_id = 2;
-        write(hid_output, (unsigned char *)&mouse_buf, MOUSE_HID_REPORT_SIZE + 1);
-#endif
-    }
+    hid_idle_pending = 1;
+    try_send_idle_hid_reports();
 }
 
 #ifndef NO_OUTPUT
@@ -466,7 +721,11 @@ static int try_open_hidg0(void) {
     }
 
     if (hid_output < 0) {
-        printf("USB HID gadget ready (/dev/hidg0)\n");
+        static int announced = 0;
+        if (!announced) {
+            printf("USB HID gadget ready (/dev/hidg0)\n");
+            announced = 1;
+        }
     } else if (hid_output != fd) {
         close(hid_output);
     }
@@ -539,7 +798,15 @@ int main() {
 #ifndef NO_OUTPUT
         if (hid_output < 0) {
             try_open_hidg0();
-            usleep(500000);
+            if (hid_output >= 0) {
+                hid_idle_pending = 1;
+            } else {
+                usleep(500000);
+            }
+        }
+        try_send_idle_hid_reports();
+        if (grabbed && has_mouse && mouse_dirty && !hid_idle_pending) {
+            send_mouse_hid_report();
         }
 #endif
 
@@ -548,7 +815,7 @@ int main() {
             continue;
         }
 
-        int poll_ret = poll(pollFd, poll_count, -1);
+        int poll_ret = poll(pollFd, poll_count, hid_idle_pending ? 10 : -1);
         if (poll_ret < 0) {
             if (errno == EINTR) {
                 continue;
