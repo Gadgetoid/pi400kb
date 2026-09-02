@@ -47,30 +47,18 @@ Pi 400 KB supports the official Raspberry Pi Mouse VID:PID = 093a:2510 by defaul
 
 ### Autostart
 
-```
-sudo cp pi400kb /usr/bin/pi400kb
-sudo systemctl edit --force --full pi400kb.service
-```
-
-Add the contents of the `pi400kb.service` file.
-
-Start the service and check its status:
+After building, run the install script (installs the binary, systemd unit, udev rule, and module load config):
 
 ```
-sudo systemctl start pi400kb.service
+sudo ./install-autostart.sh
+```
+
+The service waits for the Pi keyboard and USB gadget controller before starting, and restarts when the keyboard HID interface appears.
+
+Check status:
+
+```
 sudo systemctl status pi400kb.service
-```
-
-Enable start on boot if it's okay:
-
-```
-sudo systemctl enable pi400kb.service
-```
-
-Finally copy pi400kb.conf into /etc/modules-load.d/:
-
-```
-sudo cp pi400kb.conf /etc/modules-load.d/
 ```
 
 ## Building & Contributing

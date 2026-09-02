@@ -1,12 +1,23 @@
 [Unit]
 Description=pi400kb USB OTG Keyboard & Mouse forwarding
+Documentation=https://github.com/Gadgetoid/pi400kb
+After=local-fs.target systemd-modules-load.service systemd-udev-trigger.service
+Wants=systemd-modules-load.service
+# USB gadget must be up before the desktop grabs input devices.
+Before=graphical.target display-manager.service
 
 [Service]
-ExecStart=/usr/bin/pi400kb
-User=root   
-Group=root   
 Type=simple
-Restart=on-failure
+# Leading '-' allows pi400kb to start even if prestart times out (it will retry via Restart=always).
+ExecStartPre=-/usr/libexec/pi400kb/pi400kb-prestart.sh
+ExecStart=/usr/bin/pi400kb
+User=root
+Group=root
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+# Prestart may wait for keyboard; main process must not block on Mac USB.
+TimeoutStartSec=90
 
 [Install]
 WantedBy=multi-user.target
