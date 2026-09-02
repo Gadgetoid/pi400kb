@@ -1,3 +1,6 @@
+#ifndef GADGET_HID_H
+#define GADGET_HID_H
+
 #include <linux/usb/ch9.h>
 #include <usbg/usbg.h>
 #include <usbg/function/hid.h>
@@ -19,3 +22,5 @@ struct hid_buf {
 
 int initUSB();
 int cleanupUSB();
+
+#endif
