@@ -85,6 +85,7 @@ target_link_libraries(libusbgx INTERFACE config)
 add_executable(
     pi400kb
     pi400.c
+    hid-translate.c
     gadget-hid.c
 )
 
