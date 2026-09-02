@@ -85,6 +85,7 @@ target_link_libraries(libusbgx INTERFACE config)
 add_executable(
     pi400kb
     pi400.c
+    hid-translate.c
     gadget-hid.c
 )
 
@@ -101,6 +102,12 @@ target_compile_definitions(pi400kb PRIVATE
     KEYBOARD_PID=${KEYBOARD_PID}
     KEYBOARD_DEV="${KEYBOARD_DEV}"
 )
+
+option(MOUSE_USE_EVDEV "Translate mouse via evdev" ON)
+
+if(MOUSE_USE_EVDEV)
+    target_compile_definitions(pi400kb PRIVATE MOUSE_USE_EVDEV)
+endif()
 
 if(NO_OUTPUT)
     target_compile_definitions(pi400kb PRIVATE NO_OUTPUT)
