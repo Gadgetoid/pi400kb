@@ -1,5 +1,5 @@
 # Cable link to the computer the Pi 400 is plugged into (usb0 from pi400kb --network).
-# The computer's own internet routing is never touched: no gateway, no DNS is offered.
+# The Pi never offers the computer a gateway or DNS, so the computer's own internet is never touched.
 [connection]
 id=pi400kb-usb
 uuid=dbf82483-1f02-4ae9-aba6-c8ae9de1748e
@@ -12,13 +12,19 @@ autoconnect-priority=100
 [ethernet]
 
 [ipv4]
-method=manual
-# 10.254.64.1/24: the address to use. The Pi hands the computer 10.254.64.x by DHCP
-# (pi400kb-cable-dhcp, no router, no DNS), so every app knows it lives on the cable.
+# auto: if the computer shares its internet (macOS Internet Sharing), take it - but only as a
+# fallback: route-metric 2000 loses to Wi-Fi (600) and Ethernet (100).
+method=auto
+# Keep asking forever; the fixed addresses below stay up whether or not anyone answers.
+dhcp-timeout=2147483647
+may-fail=true
+route-metric=2000
+dns-priority=200
+# 10.254.64.1/24: the Pi hands the computer 10.254.64.x (pi400kb-cable-dhcp; no router, no
+# DNS) when the computer is NOT sharing its internet.
 address1=10.254.64.1/24
-# 169.254.64.1: fallback for a computer that doesn't take the DHCP offer.
+# 169.254.64.1: fallback for a computer that takes no DHCP offer at all.
 address2=169.254.64.1/16
-never-default=true
 
 [ipv6]
 method=link-local

@@ -18,7 +18,10 @@ import sys
 from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
 from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-LISTEN_HOSTS = os.environ.get("CABLE_VNC_ADDR", "10.254.64.1,169.254.64.1").split(",")
+# Every address: the cable address changes with the computer (10.254.64.1, or the address the
+# computer's Internet Sharing gives). Only the cable can reach it: pi400kb-cable-guard drops
+# port 5901 on every other interface, and the unit's RestrictNetworkInterfaces=usb0 does too.
+LISTEN_HOSTS = os.environ.get("CABLE_VNC_ADDR", "0.0.0.0").split(",")
 LISTEN_PORT = int(os.environ.get("CABLE_VNC_PORT", "5901"))
 UPSTREAM = os.environ.get("CABLE_VNC_UPSTREAM", "/run/wayvnc-cable/rfb.sock")
 PASSWORD_FILE = os.environ.get("CABLE_VNC_PASSWD", "/etc/pi400kb/cable-vnc.passwd")
