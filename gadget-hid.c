@@ -156,7 +156,7 @@ int initUSB(int net_mode) {
     };
 
     struct usbg_f_net_attrs net_attrs = {
-        .ifname = "usb0",
+        .ifname = "", /* read-only in libusbgx; the kernel names it usb0 */
         .qmult = 5,
     };
 
@@ -233,9 +233,29 @@ int initUSB(int net_mode) {
     if (net_mode != NET_NONE) {
         usbg_ret = usbg_create_function(g,
                 net_mode == NET_NCM ? USBG_F_NCM : USBG_F_ECM,
-                "usb0", &net_attrs, &f_net);
+                "usb0", NULL, &f_net);
         if (usbg_ret != USBG_SUCCESS) {
             fprintf(stderr, "Error creating network function\n");
+            fprintf(stderr, "Error: %s : %s\n", usbg_error_name(usbg_ret),
+                    usbg_strerror(usbg_ret));
+            goto out;
+        }
+
+        /*
+         * Set the addresses one by one. libusbgx's usbg_f_net_set_attrs() reads
+         * host_addr through an unaligned 8-byte load (offset 6 in the struct),
+         * which is SIGBUS on 32-bit ARM (Pi OS armhf). The single-attribute
+         * setters copy the packed ether_addr safely. The interface name is
+         * read-only: the kernel picks usb0.
+         */
+        usbg_f_net *nf = usbg_to_net_function(f_net);
+        usbg_ret = usbg_f_net_set_dev_addr(nf, &net_attrs.dev_addr);
+        if (usbg_ret == USBG_SUCCESS)
+            usbg_ret = usbg_f_net_set_host_addr(nf, &net_attrs.host_addr);
+        if (usbg_ret == USBG_SUCCESS)
+            usbg_ret = usbg_f_net_set_qmult(nf, net_attrs.qmult);
+        if (usbg_ret != USBG_SUCCESS) {
+            fprintf(stderr, "Error setting network addresses\n");
             fprintf(stderr, "Error: %s : %s\n", usbg_error_name(usbg_ret),
                     usbg_strerror(usbg_ret));
             goto out;

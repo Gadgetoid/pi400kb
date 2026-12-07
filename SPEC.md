@@ -29,7 +29,7 @@ Out of scope: Bluetooth, changing HID report descriptors, Pi 500 specifics beyon
   IPv4 manual `169.254.64.1/16` (no DHCP, no gateway, never-default), IPv6 link-local.
   The Mac self-assigns 169.254.x.y, so no DHCP server is needed and the Mac's internet routing is
   never changed. avahi then answers `pi400.local` on the cable too.
-- Cable VNC: second wayvnc instance `wayvnc-cable.service` (user `vnc`, own runtime dir + ctl socket),
+- Cable VNC: second wayvnc instance `wayvnc-cable.service` serving ONLY a unix socket (no TCP), plus `cable-vnc-auth.service`: a small login go-between on `169.254.64.1:5901` that speaks the classic VNC password login macOS Screen Sharing needs (wayvnc has none) and only then relays to the unix socket. Password set on the Pi with `sudo pi400kb-cable-password`.
   `address=169.254.64.1`, `port=5901`, `enable_auth=false`. Starts after the main wayvnc and only
   when `usb0` has that address (restart-on-failure loop is acceptable).
 - Guard: nftables table `inet pi400kb_cable` that DROPS tcp/5901 unless `iifname "usb0"`. Loaded at

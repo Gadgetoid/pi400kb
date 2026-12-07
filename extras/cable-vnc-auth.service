@@ -1,0 +1,25 @@
+[Unit]
+Description=pi400kb: cable-only VNC login for macOS Screen Sharing (classic VNC password)
+After=network.target pi400kb-cable-guard.service wayvnc-cable.service
+Requires=pi400kb-cable-guard.service wayvnc-cable.service
+StartLimitIntervalSec=0
+
+[Service]
+# Refuse to start unless the firewall guard is really loaded (not just 'active').
+ExecStartPre=+/usr/sbin/nft list table inet pi400kb_cable
+ExecStart=/usr/bin/python3 -I /usr/local/lib/pi400kb/cable-vnc-auth.py
+# Second, independent guard: the kernel only lets this service's sockets talk on usb0
+# (cgroup BPF), so a flushed nftables ruleset alone cannot expose the port.
+RestrictNetworkInterfaces=usb0
+# Fails until usb0 has 169.254.64.1 (cable plugged in); keep retrying.
+Restart=always
+RestartSec=10
+User=vnc
+SyslogIdentifier=cable-vnc-auth
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
