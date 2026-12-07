@@ -61,13 +61,17 @@ put "$HERE/wayvnc-cable-control.service" /etc/systemd/system/wayvnc-cable-contro
 put "$T/network.conf"                    /etc/systemd/system/pi400kb.service.d/network.conf 644
 put "$HERE/pi400kb-usb.nmconnection"     /etc/NetworkManager/system-connections/pi400kb-usb.nmconnection 600
 
-if [ $changed = 1 ]; then
-    systemctl daemon-reload
-    nmcli connection reload
-    systemctl enable pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service
-    systemctl restart pi400kb-cable-guard.service
+systemctl daemon-reload
+nmcli connection reload || echo "  warning: NetworkManager not reachable; the cable profile loads when it starts"
+for u in pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service; do
+    systemctl is-enabled -q $u 2>/dev/null || { systemctl enable -q $u; echo "  enabled $u"; changed=1; }
+done
+systemctl is-active -q pi400kb-cable-guard.service && [ $changed = 0 ] || systemctl restart pi400kb-cable-guard.service
+if [ $changed = 1 ] || ! systemctl show -p ExecStart pi400kb.service | grep -q -- '--network'; then
     systemctl restart pi400kb.service
-    systemctl restart wayvnc-cable.service || true
+fi
+[ $changed = 0 ] && systemctl is-active -q wayvnc-cable.service || systemctl restart wayvnc-cable.service || true
+if [ $changed = 1 ]; then
     echo "Done. Re-plug the cable if the computer doesn't show the new network link."
 else
     echo "Already installed; nothing changed."

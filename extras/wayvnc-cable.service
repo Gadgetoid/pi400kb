@@ -1,10 +1,15 @@
 [Unit]
 Description=pi400kb: VNC on the USB cable only (no password, for macOS Screen Sharing)
-After=network.target pi400kb-cable-guard.service
+After=network.target pi400kb-cable-guard.service wayvnc.service
 Requires=pi400kb-cable-guard.service
 StartLimitIntervalSec=0
 
 [Service]
+# Refuse to start unless the firewall guard is really loaded (not just 'active').
+ExecStartPre=+/usr/sbin/nft list table inet pi400kb_cable
+# Second, independent guard: the kernel only lets this service's sockets talk on usb0
+# (cgroup BPF), so a flushed nftables ruleset alone cannot expose the port.
+RestrictNetworkInterfaces=usb0
 ExecStart=/bin/sh /usr/local/lib/pi400kb/wayvnc-cable-run.sh
 Type=notify
 NotifyAccess=all

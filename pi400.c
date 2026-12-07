@@ -23,6 +23,7 @@
 int hid_output = -1;
 volatile sig_atomic_t running = 0;
 volatile int grabbed = 0;
+static bool verbose = false; /* --verbose: log raw HID reports (contains every keystroke) */
 
 int ret;
 int keyboard_fd = -1;
@@ -166,8 +167,9 @@ void send_empty_hid_reports_both() {
 }
 
 static void usage(FILE *stream, const char *program) {
-    fprintf(stream, "Usage: %s [--network[=ncm|ecm]] [-h|--help]\n", program);
+    fprintf(stream, "Usage: %s [--network[=ncm|ecm]] [-v|--verbose] [-h|--help]\n", program);
     fprintf(stream, "  --network[=ncm|ecm]  Enable USB networking (default: ncm)\n");
+    fprintf(stream, "  -v, --verbose        Log raw key/mouse reports (WARNING: records everything typed)\n");
     fprintf(stream, "  -h, --help          Show this help\n");
 }
 
@@ -178,12 +180,13 @@ int main(int argc, char **argv) {
     bool did_grab = false;
     const struct option options[] = {
         {"network", optional_argument, NULL, 1000},
+        {"verbose", no_argument, NULL, 'v'},
         {"help", no_argument, NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
 
     opterr = 0;
-    while ((option = getopt_long(argc, argv, "h", options, NULL)) != -1) {
+    while ((option = getopt_long(argc, argv, "vh", options, NULL)) != -1) {
         switch (option) {
         case 1000:
             if (!optarg || strcmp(optarg, "ncm") == 0) {
@@ -194,6 +197,9 @@ int main(int argc, char **argv) {
                 usage(stderr, argv[0]);
                 return 2;
             }
+            break;
+        case 'v':
+            verbose = true;
             break;
         case 'h':
             usage(stdout, argv[0]);
@@ -301,12 +307,30 @@ int main(int argc, char **argv) {
         if (!running) break;
         if (poll_ret == 0) continue;
 
+        if (mouse_fd > -1 && (pollFd[1].revents & (POLLHUP | POLLERR | POLLNVAL))) {
+            printf("Mouse disconnected; continuing with keyboard only\n");
+            if (uinput_mouse_fd > -1) {
+                ungrab(uinput_mouse_fd);
+                uinput_mouse_fd = -1;
+            }
+            close(mouse_fd);
+            mouse_fd = -1;
+            pollFd[1].fd = -1;
+        }
+        if (keyboard_fd > -1 && (pollFd[0].revents & (POLLHUP | POLLERR | POLLNVAL))) {
+            printf("Keyboard disconnected; exiting so the service can restart\n");
+            exit_status = 1;
+            break;
+        }
+
         if(keyboard_fd > -1 && (pollFd[0].revents & POLLIN)) {
             int c = read(keyboard_fd, keyboard_buf.data, KEYBOARD_HID_REPORT_SIZE);
 
             if(c == KEYBOARD_HID_REPORT_SIZE){
-                printf("K:");
-                printhex(keyboard_buf.data, KEYBOARD_HID_REPORT_SIZE);
+                if (verbose) {
+                    printf("K:");
+                    printhex(keyboard_buf.data, KEYBOARD_HID_REPORT_SIZE);
+                }
 
 #ifndef NO_OUTPUT
                 if(grabbed) {
@@ -335,8 +359,10 @@ int main(int argc, char **argv) {
             int c = read(mouse_fd, mouse_buf.data, MOUSE_HID_REPORT_SIZE);
 
             if(c == MOUSE_HID_REPORT_SIZE){
-                printf("M:");
-                printhex(mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+                if (verbose) {
+                    printf("M:");
+                    printhex(mouse_buf.data, MOUSE_HID_REPORT_SIZE);
+                }
 
 #ifndef NO_OUTPUT
                 if(grabbed) {
