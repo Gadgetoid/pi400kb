@@ -7,6 +7,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=/usr/local/lib/pi400kb
 ETC=/etc/pi400kb
+NM_UUID=dbf82483-1f02-4ae9-aba6-c8ae9de1748e   # must match uuid= in pi400kb-usb.nmconnection
+NM_TOMBSTONE=/etc/NetworkManager/system-connections/$NM_UUID.nmmeta
 UNITS="pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service cable-vnc-auth.service"
 changed=0
 
@@ -29,7 +31,9 @@ if [ "${1:-}" = "--uninstall" ]; then
           /etc/systemd/system/pi400kb.service.d/network.conf \
           /etc/NetworkManager/system-connections/pi400kb-usb.nmconnection
     rmdir /etc/systemd/system/pi400kb.service.d 2>/dev/null || true
-    nmcli connection delete pi400kb-usb >/dev/null 2>&1 || true
+    # Not 'nmcli connection delete': that leaves a deleted-marker (.nmmeta -> /dev/null)
+    # which would silently hide the profile if it is ever installed again.
+    nmcli connection reload >/dev/null 2>&1 || true
     rm -rf "$LIB" "$ETC"
     systemctl daemon-reload
     systemctl restart pi400kb.service || true
@@ -66,6 +70,10 @@ put "$HERE/wayvnc-cable-control.service" /etc/systemd/system/wayvnc-cable-contro
 put "$T/network.conf"                    /etc/systemd/system/pi400kb.service.d/network.conf 644
 put "$HERE/pi400kb-usb.nmconnection"     /etc/NetworkManager/system-connections/pi400kb-usb.nmconnection 600
 
+# Clear a deleted-marker left by an earlier "nmcli connection delete" of this profile.
+if [ -L "$NM_TOMBSTONE" ] && [ "$(readlink "$NM_TOMBSTONE")" = /dev/null ]; then
+    rm -f "$NM_TOMBSTONE"; echo "  cleared NetworkManager deleted-marker for pi400kb-usb"; changed=1
+fi
 systemctl daemon-reload
 nmcli connection reload || echo "  warning: NetworkManager not reachable; the cable profile loads when it starts"
 for u in pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service cable-vnc-auth.service; do
@@ -74,6 +82,11 @@ done
 systemctl is-active -q pi400kb-cable-guard.service && [ $changed = 0 ] || systemctl restart pi400kb-cable-guard.service
 if [ $changed = 1 ] || ! systemctl show -p ExecStart pi400kb.service | grep -q -- '--network'; then
     systemctl restart pi400kb.service
+fi
+# If usb0 is already up under another (catch-all) profile, move it to ours now.
+if ip link show usb0 >/dev/null 2>&1 && \
+   [ "$(nmcli -g GENERAL.CONNECTION device show usb0 2>/dev/null)" != pi400kb-usb ]; then
+    nmcli connection up pi400kb-usb ifname usb0 >/dev/null 2>&1 && echo "  cable link switched to pi400kb-usb" || true
 fi
 [ $changed = 0 ] && systemctl is-active -q wayvnc-cable.service || systemctl restart wayvnc-cable.service || true
 [ $changed = 0 ] && systemctl is-active -q cable-vnc-auth.service || systemctl restart cable-vnc-auth.service || true
