@@ -1,0 +1,23 @@
+[Unit]
+Description=pi400kb: VNC on the USB cable only (no password, for macOS Screen Sharing)
+After=network.target pi400kb-cable-guard.service
+Requires=pi400kb-cable-guard.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/bin/sh /usr/local/lib/pi400kb/wayvnc-cable-run.sh
+Type=notify
+NotifyAccess=all
+# Fails until usb0 has 169.254.64.1 (cable plugged in); keep retrying.
+Restart=always
+RestartSec=10
+User=vnc
+KillSignal=INT
+SyslogIdentifier=wayvnc-cable
+RuntimeDirectory=wayvnc-cable
+RuntimeDirectoryMode=0700
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

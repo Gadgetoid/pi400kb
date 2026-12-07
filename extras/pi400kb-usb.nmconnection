@@ -1,0 +1,18 @@
+# Cable link to the computer the Pi 400 is plugged into (usb0 from pi400kb --network).
+# Fixed link-local address: the computer self-assigns 169.254.x.y, so no DHCP server
+# is needed and the computer's own internet routing is never touched.
+[connection]
+id=pi400kb-usb
+type=ethernet
+interface-name=usb0
+autoconnect=true
+
+[ethernet]
+
+[ipv4]
+method=manual
+address1=169.254.64.1/16
+never-default=true
+
+[ipv6]
+method=link-local
