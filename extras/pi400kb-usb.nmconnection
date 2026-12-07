@@ -1,6 +1,5 @@
 # Cable link to the computer the Pi 400 is plugged into (usb0 from pi400kb --network).
-# Fixed link-local address: the computer self-assigns 169.254.x.y, so no DHCP server
-# is needed and the computer's own internet routing is never touched.
+# The computer's own internet routing is never touched: no gateway, no DNS is offered.
 [connection]
 id=pi400kb-usb
 uuid=dbf82483-1f02-4ae9-aba6-c8ae9de1748e
@@ -14,7 +13,11 @@ autoconnect-priority=100
 
 [ipv4]
 method=manual
-address1=169.254.64.1/16
+# 10.254.64.1/24: the address to use. The Pi hands the computer 10.254.64.x by DHCP
+# (pi400kb-cable-dhcp, no router, no DNS), so every app knows it lives on the cable.
+address1=10.254.64.1/24
+# 169.254.64.1: fallback for a computer that doesn't take the DHCP offer.
+address2=169.254.64.1/16
 never-default=true
 
 [ipv6]

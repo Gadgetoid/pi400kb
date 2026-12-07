@@ -9,7 +9,7 @@ LIB=/usr/local/lib/pi400kb
 ETC=/etc/pi400kb
 NM_UUID=dbf82483-1f02-4ae9-aba6-c8ae9de1748e   # must match uuid= in pi400kb-usb.nmconnection
 NM_TOMBSTONE=/etc/NetworkManager/system-connections/$NM_UUID.nmmeta
-UNITS="pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service cable-vnc-auth.service"
+UNITS="pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service cable-vnc-auth.service pi400kb-cable-dhcp.service"
 changed=0
 
 die() { echo "STOPPED: $*" >&2; exit 1; }
@@ -26,7 +26,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     systemctl disable --now $UNITS 2>/dev/null || true
     nft delete table inet pi400kb_cable 2>/dev/null || true
     rm -f /etc/systemd/system/pi400kb-cable-guard.service /etc/systemd/system/wayvnc-cable.service \
-          /etc/systemd/system/wayvnc-cable-control.service /etc/systemd/system/cable-vnc-auth.service \
+          /etc/systemd/system/wayvnc-cable-control.service /etc/systemd/system/cable-vnc-auth.service /etc/systemd/system/pi400kb-cable-dhcp.service \
           /usr/local/sbin/pi400kb-cable-password \
           /etc/systemd/system/pi400kb.service.d/network.conf \
           /etc/NetworkManager/system-connections/pi400kb-usb.nmconnection
@@ -47,6 +47,7 @@ BIN=$(command -v pi400kb || true)
 [ -n "$BIN" ] || die "pi400kb is not installed"
 "$BIN" --help 2>/dev/null | grep -q -- '--network' || die "$BIN has no --network support; install the newer pi400kb first"
 python3 -c "from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES" 2>/dev/null || die "python3-cryptography (43+) is needed (sudo apt install python3-cryptography)"
+[ -x /usr/sbin/dnsmasq ] || die "dnsmasq is missing (sudo apt install dnsmasq-base)"
 command -v nft >/dev/null || die "nftables is not installed (sudo apt install nftables)"
 command -v wayvnc >/dev/null || die "wayvnc is not installed (it comes with the Raspberry Pi desktop)"
 [ -f /usr/sbin/wayvnc-control.py ] || die "/usr/sbin/wayvnc-control.py missing (Raspberry Pi OS desktop expected)"
@@ -64,6 +65,7 @@ put "$T/control.py"                      $LIB/wayvnc-cable-control.py 755
 put "$HERE/cable-vnc-auth.py"            $LIB/cable-vnc-auth.py 755
 put "$HERE/pi400kb-cable-password"       /usr/local/sbin/pi400kb-cable-password 755
 put "$HERE/cable-vnc-auth.service"       /etc/systemd/system/cable-vnc-auth.service 644
+put "$HERE/pi400kb-cable-dhcp.service"   /etc/systemd/system/pi400kb-cable-dhcp.service 644
 put "$HERE/pi400kb-cable-guard.service"  /etc/systemd/system/pi400kb-cable-guard.service 644
 put "$HERE/wayvnc-cable.service"         /etc/systemd/system/wayvnc-cable.service 644
 put "$HERE/wayvnc-cable-control.service" /etc/systemd/system/wayvnc-cable-control.service 644
@@ -76,7 +78,7 @@ if [ -L "$NM_TOMBSTONE" ] && [ "$(readlink "$NM_TOMBSTONE")" = /dev/null ]; then
 fi
 systemctl daemon-reload
 nmcli connection reload || echo "  warning: NetworkManager not reachable; the cable profile loads when it starts"
-for u in pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service cable-vnc-auth.service; do
+for u in pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service cable-vnc-auth.service pi400kb-cable-dhcp.service; do
     systemctl is-enabled -q $u 2>/dev/null || { systemctl enable -q $u; echo "  enabled $u"; changed=1; }
 done
 systemctl is-active -q pi400kb-cable-guard.service && [ $changed = 0 ] || systemctl restart pi400kb-cable-guard.service
@@ -90,6 +92,7 @@ if ip link show usb0 >/dev/null 2>&1 && \
 fi
 [ $changed = 0 ] && systemctl is-active -q wayvnc-cable.service || systemctl restart wayvnc-cable.service || true
 [ $changed = 0 ] && systemctl is-active -q cable-vnc-auth.service || systemctl restart cable-vnc-auth.service || true
+[ $changed = 0 ] && systemctl is-active -q pi400kb-cable-dhcp.service || systemctl restart pi400kb-cable-dhcp.service || true
 [ -s /etc/pi400kb/cable-vnc.passwd ] || echo "Next: set the Screen Sharing password:  sudo pi400kb-cable-password"
 if [ $changed = 1 ]; then
     echo "Done. Re-plug the cable if the computer doesn't show the new network link."

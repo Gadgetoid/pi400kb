@@ -18,7 +18,7 @@ import sys
 from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
 from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-LISTEN_HOST = os.environ.get("CABLE_VNC_ADDR", "169.254.64.1")
+LISTEN_HOSTS = os.environ.get("CABLE_VNC_ADDR", "10.254.64.1,169.254.64.1").split(",")
 LISTEN_PORT = int(os.environ.get("CABLE_VNC_PORT", "5901"))
 UPSTREAM = os.environ.get("CABLE_VNC_UPSTREAM", "/run/wayvnc-cable/rfb.sock")
 PASSWORD_FILE = os.environ.get("CABLE_VNC_PASSWD", "/etc/pi400kb/cable-vnc.passwd")
@@ -163,8 +163,8 @@ async def handle(reader, writer):
 
 
 async def main():
-    server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
-    log(f"listening on {LISTEN_HOST}:{LISTEN_PORT} -> {UPSTREAM}")
+    server = await asyncio.start_server(handle, LISTEN_HOSTS, LISTEN_PORT)
+    log(f"listening on {', '.join(LISTEN_HOSTS)} port {LISTEN_PORT} -> {UPSTREAM}")
     async with server:
         await server.serve_forever()
 
