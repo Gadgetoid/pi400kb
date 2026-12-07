@@ -26,11 +26,12 @@ if [ "${1:-}" = "--uninstall" ]; then
     systemctl disable --now $UNITS 2>/dev/null || true
     nft delete table inet pi400kb_cable 2>/dev/null || true
     rm -f /etc/systemd/system/pi400kb-cable-guard.service /etc/systemd/system/wayvnc-cable.service \
-          /etc/systemd/system/wayvnc-cable-control.service /etc/systemd/system/cable-vnc-auth.service /etc/systemd/system/pi400kb-cable-dhcp.service \
+          /etc/systemd/system/wayvnc-cable-control.service /etc/systemd/system/cable-vnc-auth.service /etc/systemd/system/pi400kb-cable-dhcp.service /etc/systemd/system/pi400kb-cable-name.service \
           /usr/local/sbin/pi400kb-cable-password /etc/NetworkManager/dispatcher.d/90-pi400kb-cable-name \
           /etc/systemd/system/pi400kb.service.d/network.conf \
           /etc/NetworkManager/system-connections/pi400kb-usb.nmconnection
     rmdir /etc/systemd/system/pi400kb.service.d 2>/dev/null || true
+    systemctl stop pi400kb-cable-name.service 2>/dev/null || true; rm -f /run/pi400kb-cable-addr
     [ -f /etc/avahi/hosts ] && sed -i "/ pi400-cable.local\$/d" /etc/avahi/hosts && { avahi-daemon --reload 2>/dev/null || true; }
     # Not 'nmcli connection delete': that leaves a deleted-marker (.nmmeta -> /dev/null)
     # which would silently hide the profile if it is ever installed again.
@@ -48,6 +49,7 @@ BIN=$(command -v pi400kb || true)
 [ -n "$BIN" ] || die "pi400kb is not installed"
 "$BIN" --help 2>/dev/null | grep -q -- '--network' || die "$BIN has no --network support; install the newer pi400kb first"
 python3 -c "from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES" 2>/dev/null || die "python3-cryptography (43+) is needed (sudo apt install python3-cryptography)"
+[ -x /usr/bin/avahi-publish-address ] || die "avahi-utils is missing (sudo apt install avahi-utils)"
 [ -x /usr/sbin/dnsmasq ] || die "dnsmasq is missing (sudo apt install dnsmasq-base)"
 command -v nft >/dev/null || die "nftables is not installed (sudo apt install nftables)"
 command -v wayvnc >/dev/null || die "wayvnc is not installed (it comes with the Raspberry Pi desktop)"
@@ -68,6 +70,11 @@ put "$HERE/pi400kb-cable-password"       /usr/local/sbin/pi400kb-cable-password 
 put "$HERE/cable-vnc-auth.service"       /etc/systemd/system/cable-vnc-auth.service 644
 put "$HERE/pi400kb-cable-dhcp.service"   /etc/systemd/system/pi400kb-cable-dhcp.service 644
 put "$HERE/90-pi400kb-cable-name"        /etc/NetworkManager/dispatcher.d/90-pi400kb-cable-name 755
+put "$HERE/pi400kb-cable-name.service"   /etc/systemd/system/pi400kb-cable-name.service 644
+# Earlier versions wrote the name into /etc/avahi/hosts (which avahi refuses); clean that up.
+if [ -f /etc/avahi/hosts ] && grep -q " pi400-cable.local$" /etc/avahi/hosts; then
+    sed -i "/ pi400-cable.local$/d" /etc/avahi/hosts; avahi-daemon --reload 2>/dev/null || true; changed=1
+fi
 put "$HERE/pi400kb-cable-guard.service"  /etc/systemd/system/pi400kb-cable-guard.service 644
 put "$HERE/wayvnc-cable.service"         /etc/systemd/system/wayvnc-cable.service 644
 put "$HERE/wayvnc-cable-control.service" /etc/systemd/system/wayvnc-cable-control.service 644
@@ -92,6 +99,8 @@ if ip link show usb0 >/dev/null 2>&1 && { [ $changed = 1 ] || \
    [ "$(nmcli -g GENERAL.CONNECTION device show usb0 2>/dev/null)" != pi400kb-usb ]; }; then
     nmcli connection up pi400kb-usb ifname usb0 >/dev/null 2>&1 && echo "  cable link switched to pi400kb-usb" || true
 fi
+# Announce the cable name now if the link is already up (otherwise the dispatcher does it on plug-in).
+ip link show usb0 >/dev/null 2>&1 && /etc/NetworkManager/dispatcher.d/90-pi400kb-cable-name usb0 up || true
 [ $changed = 0 ] && systemctl is-active -q wayvnc-cable.service || systemctl restart wayvnc-cable.service || true
 [ $changed = 0 ] && systemctl is-active -q cable-vnc-auth.service || systemctl restart cable-vnc-auth.service || true
 [ $changed = 0 ] && systemctl is-active -q pi400kb-cable-dhcp.service || systemctl restart pi400kb-cable-dhcp.service || true
