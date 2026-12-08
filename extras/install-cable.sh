@@ -90,6 +90,9 @@ nmcli connection reload || echo "  warning: NetworkManager not reachable; the ca
 for u in pi400kb-cable-guard.service wayvnc-cable.service wayvnc-cable-control.service cable-vnc-auth.service pi400kb-cable-dhcp.service; do
     systemctl is-enabled -q $u 2>/dev/null || { systemctl enable -q $u; echo "  enabled $u"; changed=1; }
 done
+# These two follow usb0 (WantedBy= its device); reenable so an older install's
+# multi-user.target links are replaced.
+[ $changed = 1 ] && systemctl reenable -q cable-vnc-auth.service pi400kb-cable-dhcp.service
 systemctl is-active -q pi400kb-cable-guard.service && [ $changed = 0 ] || systemctl restart pi400kb-cable-guard.service
 if [ $changed = 1 ] || ! systemctl show -p ExecStart pi400kb.service | grep -q -- '--network'; then
     systemctl restart pi400kb.service

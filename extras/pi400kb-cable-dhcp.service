@@ -1,6 +1,9 @@
 [Unit]
 Description=pi400kb: give the computer on the USB cable an address (10.254.64.x, no router, no DNS)
-After=network.target NetworkManager.service
+After=network.target NetworkManager.service sys-subsystem-net-devices-usb0.device
+# RestrictNetworkInterfaces= pins usb0 by its index when this starts; follow the device so a
+# recreated gadget (new usb0, new index) gets a fresh start (WantedBy below).
+BindsTo=sys-subsystem-net-devices-usb0.device
 StartLimitIntervalSec=0
 
 [Service]
@@ -17,4 +20,4 @@ Restart=always
 RestartSec=5
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sys-subsystem-net-devices-usb0.device
