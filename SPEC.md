@@ -25,16 +25,20 @@ Out of scope: Bluetooth, changing HID report descriptors, Pi 500 specifics beyon
   live until `cleanupUSB()`, and cleanup must be safe if init failed part-way.
 - If the gadget `g1` already exists (previous crash), startup must not fail permanently: remove the
   stale gadget and recreate (today it fails with "Error creating gadget" until reboot).
-- Pi addressing on the cable: NetworkManager connection `pi400kb-usb` bound to `usb0`,
-  IPv4 manual `169.254.64.1/16` (no DHCP, no gateway, never-default), IPv6 link-local.
-  The Mac self-assigns 169.254.x.y, so no DHCP server is needed and the Mac's internet routing is
-  never changed. avahi then answers `pi400.local` on the cable too.
-- Cable VNC: second wayvnc instance `wayvnc-cable.service` serving ONLY a unix socket (no TCP), plus `cable-vnc-auth.service`: a small login go-between on `169.254.64.1:5901` that speaks the classic VNC password login macOS Screen Sharing needs (wayvnc has none) and only then relays to the unix socket. Password set on the Pi with `sudo pi400kb-cable-password`.
-  `address=169.254.64.1`, `port=5901`, `enable_auth=false`. Starts after the main wayvnc and only
-  when `usb0` has that address (restart-on-failure loop is acceptable).
-- Guard: nftables table `inet pi400kb_cable` that DROPS tcp/5901 unless `iifname "usb0"`. Loaded at
-  boot by a oneshot unit before `wayvnc-cable.service` (Requires= + Before=), so the no-password
-  port is never reachable from Wi-Fi/Ethernet, including by a LAN host that routes 169.254.64.1
+- Pi addressing on the cable: NetworkManager connection `pi400kb-usb` (fixed uuid, priority 100) bound to
+  `usb0`: DHCP client first (so the computer's Internet Sharing, if on, gives the Pi a route out at
+  metric 2000, below Wi-Fi), plus fixed `10.254.64.1/24` and fallback `169.254.64.1/16`. A dnsmasq
+  bound to usb0 hands the computer 10.254.64.10-60 with NO router and NO DNS, so the computer's
+  internet routing is never changed. An NM dispatcher publishes `pi400-cable.local` (avahi) at the
+  current cable address.
+- Cable VNC: second wayvnc instance `wayvnc-cable.service` serving ONLY a unix socket (no TCP), plus
+  `cable-vnc-auth.service`: a small login go-between on port 5901 (all addresses; guarded below and
+  by `RestrictNetworkInterfaces=usb0`) that speaks the classic VNC password login macOS Screen
+  Sharing needs (wayvnc has none) and only then relays to the unix socket. Password set on the Pi
+  with `sudo pi400kb-cable-password`. Refuses to start if the guard table is missing.
+- Guard: nftables table `inet pi400kb_cable` that DROPS tcp/5901 and udp/67 unless `iifname "usb0"`. Loaded at
+  boot by a oneshot unit before `cable-vnc-auth.service`, so the no-password
+  port is never reachable from Wi-Fi/Ethernet, including by a LAN host that routes a cable address
   via the Pi's LAN address (Linux accepts packets for any local IP on any interface).
 - `pi400kb.service` gains `--network`; keeps Restart=on-failure.
 - Installer `extras/install-cable.sh` (run as root on the Pi): installs units + NM profile + nft
@@ -45,11 +49,11 @@ Out of scope: Bluetooth, changing HID report descriptors, Pi 500 specifics beyon
    typing works (regression).
 2. With `--network`, the Mac sees a keyboard AND a new network interface; typing still works.
 3. Host/dev MACs are identical across two restarts of the service and across a reboot.
-4. After plug-in, from the Mac: `ping 169.254.64.1` answers and `ssh pi@pi400.local` (or
-   `ssh pi@169.254.64.1`) works with Wi-Fi turned OFF on the Mac.
-5. macOS Screen Sharing to `vnc://169.254.64.1:5901` shows the desktop with Wi-Fi OFF on the Mac.
+4. After plug-in, from the Mac: `ping 10.254.64.1` answers and `ssh pi@pi400-cable.local` (or
+   `ssh pi@10.254.64.1`) works with Wi-Fi turned OFF on the Mac.
+5. macOS Screen Sharing to `vnc://pi400-cable.local:5901` (password login) shows the desktop with Wi-Fi OFF on the Mac.
 6. From another LAN host, tcp/5901 to the Pi's LAN address is refused/dropped, AND with a host route
-   `169.254.64.1 via <Pi LAN IP>` it is still dropped. Port 5900 (password VNC) is unchanged.
+   `10.254.64.1 via <Pi LAN IP>` it is still dropped. Port 5900 (password VNC) is unchanged.
 7. The Mac's default route/internet is unchanged while the cable is attached (no default route via
    the Pi interface).
 8. Stopping the service removes the gadget (`/sys/kernel/config/usb_gadget/g1` gone); starting it
@@ -59,3 +63,6 @@ Out of scope: Bluetooth, changing HID report descriptors, Pi 500 specifics beyon
     nft table and leaves the keyboard working.
 11. Release binary: `readelf -d` shows no libconfig dependency; runs on a fresh Pi OS trixie armhf.
 12. Unknown CLI option -> usage + exit 2; `--network=foo` -> usage + exit 2.
+13. With the computer's Internet Sharing on, the Pi reaches the internet over the cable when Wi-Fi is
+    off, and Wi-Fi still wins when both are up. With it off, nothing changes on the computer.
+14. `pi400-cable.local` resolves from the computer to the current cable address.
