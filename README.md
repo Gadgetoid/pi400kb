@@ -79,6 +79,10 @@ sudo cp pi400kb.conf /etc/modules-load.d/
 With `--network`, the same USB-C cable also carries a small private network between the Pi and
 the computer, so you can SSH into the Pi or see its desktop with nothing but that one cable.
 Tested with a Pi 400 on Raspberry Pi OS (trixie, 32-bit) and a Mac.
+Windows and Linux are untested: the keyboard works as usual, and the network should (use the
+default NCM mode on Windows; it has no built-in ECM driver). Neither has macOS Screen Sharing,
+so use a VNC viewer (RealVNC Viewer, TigerVNC, Remmina) to `10.254.64.1:5901`, and use the
+address rather than `pi400-cable.local` on Windows.
 
 ```
 sudo pi400kb --network        # keyboard + mouse + network (NCM; use --network=ecm for older hosts)
