@@ -1,12 +1,14 @@
 [Unit]
 Description=pi400kb USB OTG Keyboard & Mouse forwarding
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/bin/pi400kb
-User=root   
-Group=root   
+User=root
+Group=root
 Type=simple
 Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target

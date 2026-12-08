@@ -9,6 +9,7 @@ set(CMAKE_C_EXTENSIONS ON)
 add_compile_definitions(_GNU_SOURCE)
 
 option(NO_OUTPUT "Disable USB HID output" OFF)
+option(STATIC_LIBCONFIG "Link libconfig statically" OFF)
 
 if(NOT HOOK_PATH)
     set(HOOK_PATH "/home/pi/pi400kb/hook.sh" CACHE STRING "Path to .sh toggle hook")
@@ -78,9 +79,16 @@ else()
     message(FATAL_ERROR "Missing usbg_version.h.in. Did you forget to `git submodule update --init`?")
 endif()
 
-find_library(libconfig libconfig)
-
-target_link_libraries(libusbgx INTERFACE config)
+if(STATIC_LIBCONFIG)
+    find_library(LIBCONFIG_STATIC NAMES libconfig.a)
+    if(NOT LIBCONFIG_STATIC)
+        message(FATAL_ERROR "STATIC_LIBCONFIG=ON requires libconfig.a. Install the target architecture's static libconfig development archive or set LIBCONFIG_STATIC to its full path.")
+    endif()
+    target_link_libraries(libusbgx INTERFACE ${LIBCONFIG_STATIC})
+else()
+    find_library(libconfig libconfig)
+    target_link_libraries(libusbgx INTERFACE config)
+endif()
 
 add_executable(
     pi400kb
@@ -114,6 +122,7 @@ install(FILES
     ${CMAKE_CURRENT_LIST_DIR}/README.md
     DESTINATION .
 )
+install(DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/extras/ DESTINATION extras USE_SOURCE_PERMISSIONS)
 
 install(TARGETS pi400kb DESTINATION .)
 

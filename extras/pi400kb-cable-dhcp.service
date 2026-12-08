@@ -1,0 +1,23 @@
+[Unit]
+Description=pi400kb: give the computer on the USB cable an address (10.254.64.x, no router, no DNS)
+After=network.target NetworkManager.service sys-subsystem-net-devices-usb0.device
+# RestrictNetworkInterfaces= pins usb0 by its index when this starts; follow the device so a
+# recreated gadget (new usb0, new index) gets a fresh start (WantedBy below).
+BindsTo=sys-subsystem-net-devices-usb0.device
+StartLimitIntervalSec=0
+
+[Service]
+# DHCP only (port=0: no DNS server). No router and no DNS option, so the computer keeps
+# its own internet; it only learns that 10.254.64.0/24 is on the cable.
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 \
+    --interface=usb0 --bind-dynamic --except-interface=lo \
+    --dhcp-range=10.254.64.10,10.254.64.60,255.255.255.0,12h \
+    --dhcp-option=option:router --dhcp-option=option:dns-server \
+    --dhcp-authoritative --dhcp-leasefile=/run/pi400kb-cable-dhcp.leases \
+    --pid-file= --log-facility=-
+RestrictNetworkInterfaces=usb0
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=sys-subsystem-net-devices-usb0.device

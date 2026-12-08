@@ -1,0 +1,23 @@
+[Unit]
+Description=pi400kb: desktop VNC for the USB cable (local socket only; reached through cable-vnc-auth)
+After=wayvnc.service
+StartLimitIntervalSec=0
+
+[Service]
+# No network at all: it only serves a local unix socket.
+IPAddressDeny=any
+ExecStart=/bin/sh /usr/local/lib/pi400kb/wayvnc-cable-run.sh
+Type=notify
+NotifyAccess=all
+Restart=always
+RestartSec=3
+User=vnc
+KillSignal=INT
+SyslogIdentifier=wayvnc-cable
+RuntimeDirectory=wayvnc-cable
+RuntimeDirectoryMode=0700
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

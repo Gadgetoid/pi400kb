@@ -1,0 +1,19 @@
+[Unit]
+Description=pi400kb: allow the no-password cable VNC port only on the USB cable
+Before=wayvnc-cable.service
+DefaultDependencies=no
+After=local-fs.target nftables.service
+# nftables.service (if enabled) may load a ruleset with 'flush ruleset'; run after it,
+# and re-apply whenever it restarts.
+PartOf=nftables.service
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/pi400kb/cable-guard.nft
+ExecStop=/usr/sbin/nft delete table inet pi400kb_cable
+
+[Install]
+WantedBy=multi-user.target

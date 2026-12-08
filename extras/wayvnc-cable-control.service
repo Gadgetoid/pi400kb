@@ -1,0 +1,14 @@
+[Unit]
+Description=pi400kb: attach the cable VNC to the desktop session
+After=wayvnc-cable.service
+BindsTo=wayvnc-cable.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/pi400kb/wayvnc-cable-control.py
+Restart=always
+RestartSec=1
+PrivateTmp=yes
+
+[Install]
+WantedBy=wayvnc-cable.service

@@ -1,0 +1,11 @@
+# The cable-only VNC port (5901) has no password. Only accept it from the USB cable,
+# never from Wi-Fi/Ethernet - even if a LAN host routes 169.254.64.1 via this Pi.
+table inet pi400kb_cable
+delete table inet pi400kb_cable
+table inet pi400kb_cable {
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        tcp dport 5901 iifname != "usb0" drop
+        udp dport 67 iifname != "usb0" drop
+    }
+}

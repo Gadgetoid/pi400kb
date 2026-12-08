@@ -1,0 +1,18 @@
+#!/bin/sh
+# NetworkManager dispatcher: keep pi400-cable.local (mDNS) pointing at the Pi's current address
+# on the USB cable, so the computer can always use vnc://pi400-cable.local:5901.
+# (avahi's /etc/avahi/hosts can't be used: it refuses a second name for one of the Pi's own
+# addresses - "Local name collision". pi400kb-cable-name.service publishes it with -R instead.)
+[ "$1" = usb0 ] || exit 0
+case "$2" in up|dhcp4-change|down) ;; *) exit 0 ;; esac
+F=/run/pi400kb-cable-addr
+# Prefer the address the computer gave us (Internet Sharing), else our fixed one.
+ADDR=$(ip -4 -o addr show dev usb0 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' \
+       | grep -v -e '^10\.254\.64\.1$' -e '^169\.254\.' | head -1)
+[ -n "$ADDR" ] || ADDR=10.254.64.1
+if [ "$2" = down ]; then
+    rm -f "$F"; systemctl stop pi400kb-cable-name.service 2>/dev/null || true; exit 0
+fi
+[ "$(cat "$F" 2>/dev/null)" = "$ADDR" ] && systemctl is-active -q pi400kb-cable-name.service && exit 0
+echo "$ADDR" > "$F"
+systemctl restart pi400kb-cable-name.service 2>/dev/null || true

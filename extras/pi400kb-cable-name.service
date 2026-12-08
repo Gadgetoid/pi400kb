@@ -1,0 +1,11 @@
+[Unit]
+Description=pi400kb: announce pi400-cable.local = the Pi's address on the USB cable
+After=avahi-daemon.service
+Requires=avahi-daemon.service
+ConditionPathExists=/run/pi400kb-cable-addr
+
+[Service]
+# -R: no reverse (PTR) record, which is what avahi refuses for a second name.
+ExecStart=/bin/sh -c 'exec /usr/bin/avahi-publish-address -R pi400-cable.local "$(cat /run/pi400kb-cable-addr)"'
+Restart=on-failure
+RestartSec=5
